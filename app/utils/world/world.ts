@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-import { buildGear, buildSkinTrack, type PropId } from './gear';
+import { loadRoute } from './ascent';
+import {
+  buildBootTrack,
+  buildCairn,
+  buildGear,
+  buildSkinTrack,
+  type PropId,
+} from './gear';
 import { buildForest } from './trees';
 import {
   buildPatch,
@@ -11,6 +18,7 @@ import {
   loadHeightmap,
   loadOrtho,
   paintTerrain,
+  realAltitude,
   type Heightmap,
 } from './terrain';
 
@@ -26,7 +34,9 @@ export const VIEWPOINT = { lat: 46.19196, lon: 10.88228 };
 // Between the pass (az 116°) and Cima Brenta (az 135°), seen from the hut.
 const LOOK_AT = { lat: 46.1842, lon: 10.8982 };
 /** Wide enough for the ski tips at the bottom and the walls at the top. */
-const LENS = { fov: 70, portraitFov: 84, pitchDeg: -8 };
+const LENS = { fov: 70, portraitFov: 84, pitchDeg: -6 };
+/** From this fraction of the climb the skis go on the pack: crampons and ice axe. */
+export const ON_FOOT_FROM = 0.86;
 /** Where the skier stands: on the skin track, this far above the hut. */
 const START_ALONG_TRACK = 25;
 const EYE_HEIGHT = 1.68;
@@ -91,6 +101,10 @@ export interface WorldOptions {
   onHover?: (id: PropId | null, x: number, y: number) => void;
   onPick?: (id: PropId) => void;
   onLabels?: (labels: Label[]) => void;
+  /** Fractions of the route (0..1) that get a cairn beside the track. */
+  cairns?: number[];
+  /** Called while the skier moves along the route. */
+  onMove?: (info: { progress: number; altitude: number }) => void;
 }
 
 const smooth = (e0: number, e1: number, x: number) => {
@@ -162,26 +176,111 @@ export async function createWorld(opts: WorldOptions) {
   });
   scene.add(forest.group);
 
+  const route = await loadRoute(map, view, pass);
+  const lookYaw = (dir: THREE.Vector2) => Math.atan2(-dir.x, -dir.y);
+
   const rig = new THREE.Group();
   rig.position.set(view.x, heightAt(map, view.x, view.y), view.y);
   rig.rotation.y = yaw;
   scene.add(rig);
   const gear = buildGear();
   rig.add(gear.group);
-  // Tilt the skis to the slope under them, measured along the view.
-  const ahead = new THREE.Vector2(-Math.sin(yaw), -Math.cos(yaw));
-  const rise =
-    heightAt(map, view.x + ahead.x * 1.5, view.y + ahead.y * 1.5) -
-    rig.position.y;
-  gear.setSlope(Math.atan2(rise, 1.5));
-  // The skis point along the skin track, towards the pass, and the track
-  // starts right under them (they sit 1.3 m ahead of the eye).
-  const passYaw = Math.atan2(-towardsPass.x, -towardsPass.y);
-  gear.setHeading(passYaw - yaw);
-  const trackStart = view.clone().addScaledVector(ahead, 1.3);
 
-  const track = buildSkinTrack(map, trackStart, pass);
+  // The signpost stays where the climb starts.
+  const startFrame = new THREE.Group();
+  startFrame.position.copy(rig.position);
+  startFrame.rotation.y = yaw;
+  startFrame.add(gear.signpost);
+  scene.add(startFrame);
+
+  // Skin track up to where the skis come off, footprints from there on.
+  const switchIndex = Math.floor(
+    (ON_FOOT_FROM * Math.max(10, route.length - 60)) / 2,
+  );
+  const track = new THREE.Group();
+  track.add(
+    buildSkinTrack(map, route.points.slice(0, switchIndex + 1)),
+    buildBootTrack(map, route.points.slice(switchIndex)),
+  );
   scene.add(track);
+
+  for (const at of opts.cairns ?? []) {
+    const { pos, tangent } = route.at(at * (route.length - 60));
+    const side = new THREE.Vector2(-tangent.y, tangent.x).multiplyScalar(2.4);
+    const cairn = buildCairn();
+    cairn.position.set(
+      pos.x + side.x,
+      heightAt(map, pos.x + side.x, pos.y + side.y) - 0.05,
+      pos.y + side.y,
+    );
+    scene.add(cairn);
+  }
+
+  // Where the skier is along the route: `progressGoal` follows the page
+  // scroll, `progress` eases towards it.
+  // Stop just below the saddle: beyond it the LiDAR patch ends.
+  const climbLength = Math.max(10, route.length - 60);
+  let progress = 0;
+  let progressGoal = 0;
+  let focused = false;
+  const farLook = pass.clone().addScaledVector(towardsPass, 500);
+  const lookPoint = new THREE.Vector2();
+  const viewDir = new THREE.Vector2();
+  let lastReported = '';
+  const groundProbe = new THREE.Vector3();
+
+  function placeRig() {
+    const { pos, tangent } = route.at(progress * climbLength);
+    const y = heightAt(map, pos.x, pos.y);
+    rig.position.set(pos.x, y, pos.y);
+    // Look mostly at the scenery (the pass and Cima Brenta, then over the
+    // pass), a little along the direction of travel.
+    lookPoint.copy(look).lerp(farLook, smooth(0.1, 0.9, progress));
+    // At the very start the view is exactly the opening one, signpost included.
+    const along = 0.35 * smooth(0.01, 0.08, progress);
+    viewDir
+      .subVectors(lookPoint, pos)
+      .normalize()
+      .multiplyScalar(1 - along)
+      .addScaledVector(tangent, along)
+      .normalize();
+    const viewYaw = lookYaw(viewDir);
+    rig.rotation.y = viewYaw;
+    let heading = lookYaw(tangent) - viewYaw;
+    heading = Math.atan2(Math.sin(heading), Math.cos(heading));
+    gear.setHeading(THREE.MathUtils.clamp(heading, -0.7, 0.7));
+    const onFoot = progress >= ON_FOOT_FROM;
+    gear.setOnFoot(onFoot);
+    if (onFoot) {
+      rig.updateMatrixWorld();
+      gear.placeOnFoot((lx, lz) => {
+        groundProbe.set(lx, 0, lz).applyMatrix4(rig.matrixWorld);
+        return heightAt(map, groundProbe.x, groundProbe.z) - y;
+      });
+    }
+    const rise =
+      heightAt(map, pos.x + tangent.x * 1.5, pos.y + tangent.y * 1.5) - y;
+    gear.setSlope(Math.atan2(rise, 1.5) * Math.cos(heading));
+    // Lift the gaze with the slope ahead, so a steep climb is not a wall of snow.
+    const far =
+      heightAt(map, pos.x + viewDir.x * 40, pos.y + viewDir.y * 40) - y;
+    const pitch =
+      LENS.pitchDeg +
+      THREE.MathUtils.clamp(
+        THREE.MathUtils.radToDeg(Math.atan2(far, 40)) * 0.3,
+        0,
+        6,
+      );
+    home.target.y = EYE_HEIGHT + Math.tan(THREE.MathUtils.degToRad(pitch)) * 10;
+    if (!focused) goalTarget.copy(home.target);
+
+    const altitude = Math.round(realAltitude(y));
+    const key = `${altitude}|${progress.toFixed(3)}`;
+    if (key !== lastReported) {
+      lastReported = key;
+      opts.onMove?.({ progress, altitude });
+    }
+  }
 
   // Camera rig, in rig space: standing on the skis, looking up the valley.
   const home = {
@@ -198,6 +297,7 @@ export async function createWorld(opts: WorldOptions) {
   const goalTarget = home.target.clone();
   const pointer = new THREE.Vector2(0, 0);
   const pointerNdc = new THREE.Vector2(-2, -2);
+  placeRig();
 
   /* --------------------------------------------------------- sky */
   const sky = new Sky();
@@ -307,6 +407,7 @@ export async function createWorld(opts: WorldOptions) {
   let lighting: Lighting | null = null;
   let precipitation: Lighting['precipitation'] = null;
   const tmp = new THREE.Color();
+  const sunDir = new THREE.Vector3(0, 1, 0);
 
   function setLighting(l: Lighting) {
     lighting = l;
@@ -323,6 +424,7 @@ export async function createWorld(opts: WorldOptions) {
       skyU.mieCoefficient.value = 0.004 + overcast * 0.01;
     if (skyU.mieDirectionalG) skyU.mieDirectionalG.value = 0.8;
 
+    sunDir.copy(dir);
     sun.position.copy(rig.position).addScaledVector(dir, 30);
     sun.color.set('#fff1e0').lerp(tmp.set('#ff8a4a'), golden * day);
     sun.intensity =
@@ -438,18 +540,26 @@ export async function createWorld(opts: WorldOptions) {
 
   /** Turns to a plate of the signpost, or back up the track with `null`. */
   function focus(id: PropId | null) {
-    if (!id) {
+    // Away from the start the signpost is far behind: just keep climbing.
+    if (!id || progress > 0.02) {
+      focused = false;
       goalPos.copy(home.pos);
       goalTarget.copy(home.target);
       return;
     }
     // Step towards the plate; the panel covers the right side, so aim past
     // the plate to keep it on the left.
-    const a = gear.anchor(id);
+    focused = true;
+    const a = gear.anchor(id, rig);
     const wide = opts.canvas.clientWidth > 900;
     goalPos.copy(home.pos).lerp(a, 0.55);
     goalPos.y = EYE_HEIGHT;
     goalTarget.copy(a).add(new THREE.Vector3(wide ? 0.5 : 0, 0, 0));
+  }
+
+  /** Moves the skier along the route: 0 at the hut, 1 at the pass. */
+  function setProgress(value: number) {
+    progressGoal = THREE.MathUtils.clamp(value, 0, 1);
   }
 
   /* ------------------------------------------------------- resize */
@@ -497,6 +607,13 @@ export async function createWorld(opts: WorldOptions) {
     frame = requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
+
+    if (Math.abs(progressGoal - progress) > 1e-5) {
+      progress += (progressGoal - progress) * (1 - Math.exp(-dt * 4));
+      placeRig();
+      sun.position.copy(rig.position).addScaledVector(sunDir, 30);
+      sun.target.position.copy(rig.position);
+    }
 
     // Ease towards the goal pose, plus a little breathing and pointer parallax.
     const k = 1 - Math.exp(-dt * 3);
@@ -546,6 +663,7 @@ export async function createWorld(opts: WorldOptions) {
   return {
     setLighting,
     focus,
+    setProgress,
     get lighting() {
       return lighting;
     },

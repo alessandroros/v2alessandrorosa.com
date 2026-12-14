@@ -10,6 +10,7 @@ import {
   type Weather,
   type WeatherPreset,
 } from '~/utils/brenta';
+import { stages } from '~/data/ascent';
 import type { PropId } from '~/utils/world/gear';
 import { PEAKS, type Label, type World } from '~/utils/world/world';
 
@@ -148,6 +149,29 @@ async function refreshWeather() {
   }
 }
 
+/* ------------------------------------------------------- the ascent */
+
+// The page scroll is the climb: 0 at the hut, 1 at the Bocca di Tuckett.
+const move = ref({ progress: 0, altitude: 2274 });
+const stage = computed(() => {
+  const p = move.value.progress;
+  // The nearest stage, while the skier is close enough to it.
+  const nearest = stages.reduce((a, b) =>
+    Math.abs(b.at - p) < Math.abs(a.at - p) ? b : a,
+  );
+  return Math.abs(nearest.at - p) < 0.075 ? nearest : null;
+});
+const scrollRange = () =>
+  Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+
+function onScroll() {
+  world?.setProgress(window.scrollY / scrollRange());
+}
+
+function goTo(at: number) {
+  window.scrollTo({ top: at * scrollRange(), behavior: 'smooth' });
+}
+
 /* ---------------------------------------------------------- picking */
 
 function pick(id: PropId) {
@@ -174,7 +198,11 @@ onMounted(async () => {
       onHover: (id, x, y) => (hover.value = id ? { id, x, y } : null),
       onPick: pick,
       onLabels: (l) => (labels.value = l),
+      cairns: stages.filter((s) => s.at > 0).map((s) => s.at),
+      onMove: (info) => (move.value = info),
     });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
     applyLighting();
     world.focus(props.open);
     loaded.value = true;
@@ -190,6 +218,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearInterval(clock);
   clearInterval(weatherClock);
+  window.removeEventListener('scroll', onScroll);
   world?.dispose();
   world = null;
 });
@@ -240,7 +269,7 @@ const sceneLabel = computed(() => SCENES[sceneIndex.value] ?? 'live');
     <template v-if="loaded && !open">
       <div
         v-for="l in labels"
-        v-show="l.visible"
+        v-show="l.visible && l.y > 80"
         :key="l.id"
         class="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-full text-center font-mono text-[10.5px] leading-tight tracking-[0.08em] uppercase"
         :style="{ left: `${l.x}px`, top: `${l.y}px` }"
@@ -287,6 +316,99 @@ const sceneLabel = computed(() => SCENES[sceneIndex.value] ?? 'live');
       </nav>
     </div>
 
+    <!-- The story: one card per stage of the climb. -->
+    <Transition name="card" mode="out-in">
+      <article
+        v-if="loaded && stage && !open"
+        :key="stage.id"
+        class="glass absolute bottom-24 left-4 z-10 w-[min(400px,calc(100vw-2rem))] rounded-xl p-5 select-text sm:left-8 lg:left-12"
+      >
+        <p
+          class="font-mono text-[10.5px] tracking-[0.14em] uppercase opacity-75"
+        >
+          {{ stage.kicker }}
+        </p>
+        <component
+          :is="stage.at === 0 ? 'h1' : 'h2'"
+          class="mt-1 font-serif text-3xl leading-tight font-semibold tracking-[-0.01em]"
+        >
+          {{ stage.title }}
+        </component>
+        <p v-if="stage.meta" class="mt-1 text-sm opacity-80">
+          {{ stage.meta }}
+        </p>
+        <p class="mt-3 text-[15px] leading-relaxed">{{ stage.text }}</p>
+        <p
+          class="mt-4 font-mono text-[10px] tracking-[0.14em] uppercase opacity-60"
+        >
+          In the pack
+        </p>
+        <ul class="mt-1.5 flex flex-wrap gap-1.5">
+          <li
+            v-for="g in stage.gear"
+            :key="g"
+            class="rounded-md bg-white/12 px-2 py-0.5 font-mono text-[11px]"
+          >
+            {{ g }}
+          </li>
+        </ul>
+        <div
+          v-if="stage.at === 1"
+          class="mt-4 flex flex-wrap gap-2 font-mono text-[11px] tracking-[0.1em] uppercase"
+        >
+          <button
+            type="button"
+            class="rounded-full bg-white px-3 py-1.5 text-black"
+            @click="emit('pick', 'contact')"
+          >
+            Get in touch
+          </button>
+          <button
+            type="button"
+            class="rounded-full border border-white/50 px-3 py-1.5"
+            @click="emit('pick', 'logbook')"
+          >
+            Summit logbook
+          </button>
+        </div>
+        <p
+          v-else-if="stage.at === 0"
+          class="mt-4 font-mono text-[11px] tracking-[0.14em] uppercase opacity-75"
+        >
+          ↓ Scroll to climb
+        </p>
+      </article>
+    </Transition>
+
+    <!-- Altimeter: where you are between the hut and the pass. -->
+    <nav
+      v-if="loaded && !open"
+      class="absolute top-[58%] right-4 z-10 flex flex-col items-end gap-2 font-mono text-[10.5px] sm:right-8 lg:right-12"
+      aria-label="Stages of the climb"
+    >
+      <p class="glass mb-1 rounded-md px-2 py-1 tracking-[0.08em]">
+        {{ move.altitude }} m
+      </p>
+      <button
+        v-for="s in [...stages].reverse()"
+        :key="s.id"
+        type="button"
+        class="flex items-center gap-2 uppercase opacity-70 hover:opacity-100"
+        :class="{ 'opacity-100': stage?.id === s.id }"
+        @click="goTo(s.at)"
+      >
+        <span
+          v-show="stage?.id === s.id"
+          class="glass hidden rounded px-1.5 py-0.5 tracking-[0.1em] sm:inline"
+          >{{ s.at === 0 ? 'Hut' : s.at === 1 ? 'Pass' : s.title }}</span
+        >
+        <span
+          class="h-2 w-2 rounded-full border border-white"
+          :class="move.progress >= s.at - 0.01 ? 'bg-white' : 'bg-transparent'"
+        />
+      </button>
+    </nav>
+
     <!-- Data credits: required by the licences of the sources. -->
     <p
       class="pointer-events-auto absolute right-4 bottom-1 z-10 font-mono text-[9.5px] tracking-[0.04em] opacity-55 sm:right-8 lg:right-12"
@@ -331,7 +453,9 @@ const sceneLabel = computed(() => SCENES[sceneIndex.value] ?? 'live');
           >({{ sceneLabel }})</span
         >
       </div>
-      <p class="hidden opacity-70 lg:block">Click the signpost.</p>
+      <p v-if="move.progress < 0.03" class="hidden opacity-70 lg:block">
+        Scroll to climb, or click the signpost.
+      </p>
       <div class="ml-auto flex gap-2">
         <select
           v-model="simWeather"
@@ -367,6 +491,19 @@ const sceneLabel = computed(() => SCENES[sceneIndex.value] ?? 'live');
 </template>
 
 <style scoped>
+.card-enter-active,
+.card-leave-active {
+  transition:
+    opacity 0.35s,
+    transform 0.35s;
+}
+
+.card-enter-from,
+.card-leave-to {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
 .glass {
   background: rgb(10 14 24 / 0.38);
   border: 1px solid rgb(255 255 255 / 0.2);

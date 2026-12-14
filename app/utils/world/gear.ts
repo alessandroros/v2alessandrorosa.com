@@ -111,7 +111,7 @@ function skiGeometry() {
   return geometry;
 }
 
-function buildSki(top: THREE.Texture) {
+function buildSki(top: THREE.Texture, onFoot = true, yellowBase = false) {
   const g = new THREE.Group();
   const side = new THREE.MeshStandardMaterial({
     color: '#141414',
@@ -138,7 +138,7 @@ function buildSki(top: THREE.Texture) {
     side,
     side,
     sheet,
-    base,
+    yellowBase ? sheet : base,
     side,
     side,
   ]);
@@ -162,38 +162,85 @@ function buildSki(top: THREE.Texture) {
     new THREE.MeshStandardMaterial({ color: '#1d1f22', roughness: 0.6 }),
   );
   boot.position.set(0, 0.09, 0.1);
-  g.add(boot);
+  if (onFoot) g.add(boot);
   return g;
 }
 
-function buildPole() {
+const POLE_YELLOW = '#ecfa6b';
+
+/**
+ * A two-section touring pole, built along the line from the hand to the
+ * planted tip: foam grip extension, yellow lacquered shaft with a black
+ * lever lock and graphics, small black powder basket, carbide tip in the snow.
+ */
+function buildPole(hand: THREE.Vector3, tip: THREE.Vector3) {
   const g = new THREE.Group();
-  const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.008, 0.009, 1, 8),
-    new THREE.MeshStandardMaterial({
-      color: '#1b1b1d',
-      metalness: 0.3,
-      roughness: 0.4,
-    }),
-  );
-  shaft.position.y = -0.5;
-  const basket = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05, 0.05, 0.008, 16),
-    new THREE.MeshStandardMaterial({ color: '#d23a2a', roughness: 0.6 }),
-  );
-  basket.position.y = -0.93;
-  g.add(shaft, basket);
-  return g;
-}
-
-const DOWN = new THREE.Vector3(0, -1, 0);
-
-/** Points a pole from the hand to where its tip is planted. */
-function placePole(pole: THREE.Group, hand: THREE.Vector3, tip: THREE.Vector3) {
   const dir = new THREE.Vector3().subVectors(tip, hand);
-  pole.position.copy(hand);
-  pole.scale.set(1, dir.length(), 1);
-  pole.quaternion.setFromUnitVectors(DOWN, dir.normalize());
+  const length = dir.length();
+  g.position.copy(hand);
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir.normalize());
+
+  const yellow = new THREE.MeshPhysicalMaterial({
+    color: POLE_YELLOW,
+    roughness: 0.4,
+    clearcoat: 1,
+    clearcoatRoughness: 0.15,
+    emissive: new THREE.Color(POLE_YELLOW),
+    emissiveIntensity: 0.15,
+  });
+  const black = new THREE.MeshStandardMaterial({
+    color: '#141414',
+    roughness: 0.6,
+  });
+  const metal = new THREE.MeshStandardMaterial({
+    color: '#9aa0a6',
+    metalness: 0.8,
+    roughness: 0.3,
+  });
+
+  // Segment helper: a cylinder from `from` to `to` metres down the pole.
+  const segment = (
+    from: number,
+    to: number,
+    r0: number,
+    r1: number,
+    mat: THREE.Material,
+    sides = 14,
+  ) => {
+    const m = new THREE.Mesh(
+      new THREE.CylinderGeometry(r0, r1, to - from, sides),
+      mat,
+    );
+    m.position.y = -(from + to) / 2;
+    g.add(m);
+    return m;
+  };
+
+  const lock = length * 0.55;
+  segment(0, 0.3, 0.014, 0.013, black); // foam grip extension
+  segment(0.3, lock, 0.0095, 0.0095, yellow);
+  segment(lock - 0.012, lock + 0.035, 0.0125, 0.0115, black); // lever lock
+  segment(lock + 0.035, length - 0.06, 0.0078, 0.0074, yellow);
+  for (const at of [0.42, lock + 0.18, lock + 0.24])
+    segment(at, at + 0.012, 0.0101, 0.0101, black);
+
+  // Powder basket: a shallow black cup a little above the tip.
+  const cup = new THREE.Mesh(
+    new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.008, 0),
+        new THREE.Vector2(0.03, -0.004),
+        new THREE.Vector2(0.05, -0.016),
+        new THREE.Vector2(0.052, -0.02),
+      ],
+      20,
+    ),
+    black,
+  );
+  cup.position.y = -(length - 0.1);
+  g.add(cup);
+  segment(length - 0.06, length, 0.0045, 0.0015, metal, 8); // carbide tip
+  return g;
 }
 
 /* --------------------------------------------------------- signpost */
@@ -331,27 +378,10 @@ function buildSignpost() {
 /* -------------------------------------------------------- skin track */
 
 /**
- * Two grooves in the snow, zig-zagging up towards the pass with kick turns,
- * from the skier's feet. Built in world space.
+ * Two grooves in the snow along the route, from the skier's feet to the
+ * pass. Built in world space.
  */
-export function buildSkinTrack(
-  map: Heightmap,
-  from: THREE.Vector2,
-  to: THREE.Vector2,
-) {
-  const dir = new THREE.Vector2().subVectors(to, from);
-  const length = Math.min(dir.length(), 1400);
-  dir.normalize();
-  const side = new THREE.Vector2(-dir.y, dir.x);
-  const centre: THREE.Vector2[] = [];
-  for (let d = 0; d <= length; d += 2) {
-    // Switchbacks grow as the slope steepens towards the pass.
-    const amp = 6 + (d / length) * 30;
-    const lateral = Math.sin((d / 70) * Math.PI) * amp * Math.min(1, d / 40);
-    centre.push(
-      from.clone().addScaledVector(dir, d).addScaledVector(side, lateral),
-    );
-  }
+export function buildSkinTrack(map: Heightmap, centre: THREE.Vector2[]) {
   const positions: number[] = [];
   const indices: number[] = [];
   const grooves = [-0.12, 0.12];
@@ -363,9 +393,8 @@ export function buildSkinTrack(
       const prev = centre[Math.max(0, i - 1)] ?? c;
       const t = new THREE.Vector2().subVectors(next, prev).normalize();
       const n = new THREE.Vector2(-t.y, t.x);
-      // Just above the snow under the skis, a little higher further away
-      // so the 3 m terrain triangles never swallow it.
-      const lift = 0.02 + Math.min(0.18, i * 2 * 0.012);
+      // Just above the snow; the polygon offset keeps it from z-fighting.
+      const lift = 0.05;
       for (const o of [g - half, g + half]) {
         const p = c.clone().addScaledVector(n, o);
         positions.push(p.x, heightAt(map, p.x, p.y) + lift, p.y);
@@ -389,7 +418,10 @@ export function buildSkinTrack(
       color: '#8f9cb0',
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.6,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
     }),
   );
   mesh.name = 'skin-track';
@@ -398,8 +430,217 @@ export function buildSkinTrack(
 
 /* --------------------------------------------------------------- rig */
 
+/** Footprints kicked into the snow where the skis come off. */
+export function buildBootTrack(map: Heightmap, centre: THREE.Vector2[]) {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  let side = 1;
+  for (let i = 0; i < centre.length - 1; i++) {
+    const a = centre[i];
+    const b = centre[i + 1];
+    if (!a || !b) continue;
+    const t = new THREE.Vector2().subVectors(b, a).normalize();
+    const n = new THREE.Vector2(-t.y, t.x);
+    for (const f of [0, 0.3, 0.6, 0.9]) {
+      const c = a
+        .clone()
+        .lerp(b, f)
+        .addScaledVector(n, 0.13 * side);
+      side = -side;
+      const start = positions.length / 3;
+      for (const [dn, dt] of [
+        [-0.07, -0.16],
+        [0.07, -0.16],
+        [-0.07, 0.16],
+        [0.07, 0.16],
+      ] as const) {
+        const p = c.clone().addScaledVector(n, dn).addScaledVector(t, dt);
+        positions.push(p.x, heightAt(map, p.x, p.y) + 0.05, p.y);
+      }
+      indices.push(
+        start,
+        start + 2,
+        start + 1,
+        start + 1,
+        start + 2,
+        start + 3,
+      );
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(positions, 3),
+  );
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(
+    geometry,
+    new THREE.MeshLambertMaterial({
+      color: '#7f8ca1',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.7,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    }),
+  );
+  mesh.name = 'boot-track';
+  return mesh;
+}
+
+/** A touring boot with a steel crampon strapped on, toe towards -z. */
+function buildCramponBoot() {
+  const g = new THREE.Group();
+  const shell = new THREE.MeshStandardMaterial({
+    color: '#1d1f22',
+    roughness: 0.55,
+  });
+  const accent = new THREE.MeshStandardMaterial({
+    color: POLE_YELLOW,
+    roughness: 0.5,
+  });
+  const steel = new THREE.MeshStandardMaterial({
+    color: '#b5bac0',
+    metalness: 0.85,
+    roughness: 0.3,
+  });
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.31), shell);
+  foot.position.set(0, 0.085, 0);
+  const toe = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.055, 0.055, 0.1, 12, 1, false, 0, Math.PI),
+    shell,
+  );
+  toe.rotation.y = Math.PI / 2;
+  toe.position.set(0, 0.085, -0.155);
+  const cuff = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.058, 0.2, 12),
+    shell,
+  );
+  cuff.position.set(0, 0.23, 0.07);
+  cuff.rotation.x = -0.18;
+  const buckle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.115, 0.018, 0.03),
+    accent,
+  );
+  buckle.position.set(0, 0.14, -0.03);
+  const tongue = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.012, 0.2),
+    accent,
+  );
+  tongue.position.set(0, 0.141, -0.05);
+  const liner = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.045, 0.045, 0.012, 12),
+    accent,
+  );
+  liner.position.set(0, 0.332, 0.088);
+  liner.rotation.x = -0.18;
+  g.add(foot, toe, cuff, buckle, tongue, liner);
+  // Crampon frame, straps and points.
+  const frame = new THREE.Mesh(
+    new THREE.BoxGeometry(0.125, 0.012, 0.33),
+    steel,
+  );
+  frame.position.y = 0.03;
+  g.add(frame);
+  const strap = new THREE.Mesh(
+    new THREE.BoxGeometry(0.118, 0.012, 0.02),
+    accent,
+  );
+  strap.position.set(0, 0.137, -0.1);
+  g.add(strap);
+  const point = new THREE.ConeGeometry(0.008, 0.035, 5);
+  for (const z of [-0.13, -0.05, 0.05, 0.13]) {
+    for (const x of [-0.058, 0.058]) {
+      const p = new THREE.Mesh(point, steel);
+      p.rotation.x = Math.PI;
+      p.position.set(x, 0.01, z);
+      g.add(p);
+    }
+  }
+  for (const x of [-0.03, 0.03]) {
+    const front = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.06, 5), steel);
+    front.rotation.x = -Math.PI / 2 - 0.25;
+    front.position.set(x, 0.03, -0.195);
+    g.add(front);
+  }
+  return g;
+}
+
+/** A classic ice axe, spike planted in the snow at the origin, head up. */
+function buildIceAxe() {
+  const g = new THREE.Group();
+  const steel = new THREE.MeshStandardMaterial({
+    color: '#c3c8ce',
+    metalness: 0.9,
+    roughness: 0.25,
+  });
+  const shaftMat = new THREE.MeshStandardMaterial({
+    color: '#17181a',
+    roughness: 0.5,
+  });
+  const grip = new THREE.MeshStandardMaterial({
+    color: POLE_YELLOW,
+    roughness: 0.6,
+  });
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.013, 0.012, 0.6, 10),
+    shaftMat,
+  );
+  shaft.position.y = 0.3;
+  const rubber = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0145, 0.0145, 0.16, 10),
+    grip,
+  );
+  rubber.position.y = 0.16;
+  const spike = new THREE.Mesh(new THREE.ConeGeometry(0.011, 0.07, 6), steel);
+  spike.rotation.x = Math.PI;
+  spike.position.y = -0.03;
+  // Head: pick forward (-z), curved a little down, adze back.
+  const pick = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.03, 0.17), steel);
+  pick.position.set(0, 0.6, -0.085);
+  pick.rotation.x = 0.22;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.06, 4), steel);
+  tip.rotation.x = -Math.PI / 2 + 0.5;
+  tip.position.set(0, 0.578, -0.185);
+  const adze = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.008, 0.07), steel);
+  adze.position.set(0, 0.61, 0.045);
+  adze.rotation.x = -0.25;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.034, 0.05), steel);
+  head.position.set(0, 0.612, 0);
+  g.add(shaft, rubber, spike, pick, tip, adze, head);
+  return g;
+}
+
+/** An "ometto": the little cairn that marks the way, one per stage. */
+export function buildCairn() {
+  const g = new THREE.Group();
+  const stone = new THREE.MeshStandardMaterial({
+    color: '#b9b6ae',
+    roughness: 0.95,
+    flatShading: true,
+  });
+  const sizes = [0.42, 0.34, 0.27, 0.2, 0.13];
+  let y = 0;
+  sizes.forEach((r, i) => {
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), stone);
+    rock.scale.y = 0.6;
+    y += r * 0.5;
+    rock.position.set(Math.sin(i * 2.3) * 0.04, y, Math.cos(i * 1.7) * 0.04);
+    rock.rotation.y = i * 1.1;
+    y += r * 0.45;
+    rock.castShadow = true;
+    g.add(rock);
+  });
+  return g;
+}
+
 export function buildGear() {
   const group = new THREE.Group();
+  // Skis and poles tilt together with the slope under the skier.
+  const kit = new THREE.Group();
+  group.add(kit);
   const top = topsheet();
   const left = buildSki(top);
   const right = buildSki(top);
@@ -410,52 +651,97 @@ export function buildGear() {
   // A little artistic licence: the skis sit further ahead than under a real
   // skier's eyes, so the tips stay in frame while looking up the valley.
   skis.position.z = -1.3;
-  group.add(skis);
-
-  const poleL = buildPole();
-  const poleR = buildPole();
-  // Hands just outside the frame, tips planted ahead, beside the skis.
-  const handL = new THREE.Vector3(-0.42, 1.05, -0.25);
-  const handR = new THREE.Vector3(0.42, 1.05, -0.25);
-  // Standing still in the track: one ski a little ahead, poles planted.
+  // Standing in the track: one ski a little ahead.
   left.position.z = -0.08;
   right.position.z = 0.06;
-  placePole(poleL, handL, new THREE.Vector3(-0.55, 0.02, -2.25));
-  placePole(poleR, handR, new THREE.Vector3(0.56, 0.02, -2.4));
-  group.add(poleL, poleR);
+  kit.add(skis);
 
-  const sign = buildSignpost();
-  sign.group.position.set(1.15, 0, -2.7);
-  group.add(sign.group);
+  // Poles planted beside the shovels, hands just outside the frame.
+  kit.add(
+    buildPole(
+      new THREE.Vector3(-0.44, 1.05, -0.3),
+      new THREE.Vector3(-0.58, -0.05, -2.3),
+    ),
+    buildPole(
+      new THREE.Vector3(0.44, 1.05, -0.3),
+      new THREE.Vector3(0.57, -0.05, -2.15),
+    ),
+  );
+  const touring = new THREE.Group();
+  for (const child of [...kit.children]) touring.add(child);
+  kit.add(touring);
 
-  group.traverse((o) => {
+  // The last metres below the pass: crampons on, ice axe in hand, one pole,
+  // skis strapped to the pack (their tips show above, an artistic licence).
+  const onFoot = new THREE.Group();
+  const boots = new THREE.Group();
+  const bootL = buildCramponBoot();
+  const bootR = buildCramponBoot();
+  bootL.position.set(-0.17, 0, -0.2);
+  bootR.position.set(0.17, 0, 0.16);
+  bootL.scale.setScalar(1.25);
+  bootR.scale.setScalar(1.25);
+  boots.add(bootL, bootR);
+  // Like the ski tips, the boots sit further ahead than under real eyes.
+  boots.position.z = -2.25;
+  const axe = buildIceAxe();
+  axe.position.set(0.62, 0, -2.3);
+  axe.scale.setScalar(1.5);
+  // Turned so the pick and the adze read in profile.
+  axe.rotation.set(0.1, 1.15, -0.08);
+  const footPole = new THREE.Group();
+  footPole.add(
+    buildPole(
+      new THREE.Vector3(-0.44, 1.05, -0.3),
+      new THREE.Vector3(-0.58, -0.05, -2.45),
+    ),
+  );
+  onFoot.add(boots, axe, footPole);
+  for (const sideX of [-1, 1]) {
+    // Strapped to the pack and leaning forward over the head: only the
+    // last centimetres of the tips reach into the top of the view.
+    const carried = buildSki(top, false, true);
+    carried.position.set(sideX * 0.36, 1.7, 0.12);
+    carried.rotation.set(0.34, sideX * -0.1, 0);
+    onFoot.add(carried);
+  }
+  onFoot.visible = false;
+  // Not in the tilted kit: each piece is set on the real ground under it.
+  group.add(onFoot);
+  onFoot.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+  });
+
+  kit.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) {
       o.castShadow = true;
       o.receiveShadow = true;
     }
   });
 
-  const anchors = Object.fromEntries(
-    sign.plates.map((p) => [p.userData.id as PropId, new THREE.Vector3()]),
-  ) as Record<PropId, THREE.Vector3>;
+  // The signpost stays at the start: the world places it, not the rig.
+  const sign = buildSignpost();
+  sign.group.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+  });
+  const anchor = new THREE.Vector3();
 
   return {
     group,
     clickable: sign.plates,
     signpost: sign.group,
-    /** World-independent anchor of a plate, in rig space. */
-    anchor(id: PropId) {
+    /** Anchor of a plate, in the space of `frame`. */
+    anchor(id: PropId, frame: THREE.Object3D) {
       const plate = sign.plates.find((p) => p.userData.id === id);
-      const out = anchors[id];
-      if (!plate) return out;
+      if (!plate) return anchor.set(0, 1.5, -3);
       plate.updateWorldMatrix(true, false);
-      group.updateWorldMatrix(true, false);
-      out.set(0.45, 0.09, 0).applyMatrix4(plate.matrixWorld);
-      return group.worldToLocal(out);
+      frame.updateWorldMatrix(true, false);
+      anchor.set(0.45, 0.09, 0).applyMatrix4(plate.matrixWorld);
+      return frame.worldToLocal(anchor);
     },
-    /** Tilts the skis to the slope under them (radians, positive uphill). */
+    /** Tilts skis and poles to the slope under them (radians, positive uphill). */
     setSlope(angle: number) {
-      skis.rotation.x = angle;
+      kit.rotation.x = angle;
     },
     /** Moves the signpost towards the centre on narrow screens. */
     setNarrow(narrow: boolean) {
@@ -468,6 +754,34 @@ export function buildGear() {
     /** Turns the skis to follow the skin track (radians, rig space). */
     setHeading(angle: number) {
       skis.rotation.y = angle;
+      boots.rotation.y = angle;
+    },
+    /**
+     * Sets boots, ice axe and pole on the snow: `ground(x, z)` is the terrain
+     * height at a point of the rig, relative to the rig itself.
+     */
+    placeOnFoot(ground: (x: number, z: number) => number) {
+      for (const boot of [bootL, bootR]) {
+        const z = boots.position.z + boot.position.z;
+        boot.position.y = ground(boot.position.x, z);
+        // Kicked into the slope: the sole tilts with it, but only so far.
+        boot.rotation.x = THREE.MathUtils.clamp(
+          Math.atan2(
+            ground(boot.position.x, z - 0.25) -
+              ground(boot.position.x, z + 0.25),
+            0.5,
+          ),
+          -0.3,
+          0.3,
+        );
+      }
+      axe.position.y = ground(axe.position.x, axe.position.z) + 0.04;
+      footPole.position.y = ground(-0.58, -2.45);
+    },
+    /** Skis on the feet, or crampons on and skis on the pack. */
+    setOnFoot(value: boolean) {
+      touring.visible = !value;
+      onFoot.visible = value;
     },
   };
 }

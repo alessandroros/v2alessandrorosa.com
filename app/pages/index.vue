@@ -85,6 +85,8 @@ const featuredProjects: Project[] = [
 
 <template>
   <ClientOnly v-if="!lofi">
+    <!-- Scroll room: the page scroll moves the skier from the hut to the pass. -->
+    <div class="h-[700vh]" aria-hidden="true" />
     <BrentaWorld :open="panel" @pick="panel = $event" @lofi="lofi = true" />
     <WorldPanel :open="!!panel" :title="panel ? PANEL_TITLES[panel] : ''" @close="panel = null">
       <Hero v-if="panel === 'about'" :languages="metrics?.languages" />
