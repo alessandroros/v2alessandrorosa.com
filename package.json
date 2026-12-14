@@ -52,7 +52,7 @@
     "@tailwindcss/typography": "^0.5.16",
     "@tailwindcss/vite": "^4.1.12",
     "@upstash/redis": "^1.35.1",
-    "better-sqlite3": "^12.2.0",
+    "better-sqlite3": "^12.11.1",
     "tailwindcss": "^4.1.12",
     "three": "0.170.0"
   },
